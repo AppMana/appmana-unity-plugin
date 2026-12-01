@@ -1,0 +1,165 @@
+#if UNITY_WEBGL && UNITY_INPUTSYSTEM && !UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
+
+namespace AppManaPublic.Recording
+{
+  /// <summary>
+  /// Single-threaded Unity InputEventTrace recorder for WebGL builds.
+  /// Emits schemaVersion 1 .inputtrace + .frames.json chunks to the browser host bridge
+  /// so WebGL sessions produce the same replayable input traces as streamed sessions.
+  /// </summary>
+  public sealed class WebGLInputRecorder : MonoBehaviour
+  {
+    private const int BufferBytes = 512 * 1024;
+    private const double SegmentSeconds = 10.0;
+    private const int MaxSeconds = 1800;
+    private const long MaxBytes = 16L * 1024 * 1024;
+
+    [DllImport("__Internal")]
+    private static extern int AppManaWebGLInputRecordingEnabled();
+
+    [DllImport("__Internal")]
+    private static extern void AppManaWebGLPublishInputSegment(string recordingId, int index, string inputBase64, string framesJson);
+
+    [DllImport("__Internal")]
+    private static extern void AppManaWebGLFinalizeInputRecording(string recordingId, string metadataJson);
+
+    private string recordingId;
+    private InputEventTrace trace;
+    private readonly List<string> frameSamples = new List<string>(512);
+    private double startedRealtime;
+    private double lastRotationRealtime;
+    private int sequence;
+    private long totalBytes;
+    private bool overflow;
+    private bool stopped;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Bootstrap()
+    {
+      try
+      {
+        if (AppManaWebGLInputRecordingEnabled() == 0) return;
+      }
+      catch
+      {
+        return;
+      }
+      var go = new GameObject("AppManaWebGLInputRecorder");
+      DontDestroyOnLoad(go);
+      go.AddComponent<WebGLInputRecorder>();
+    }
+
+    private void OnEnable()
+    {
+      recordingId = Guid.NewGuid().ToString("N");
+      startedRealtime = Time.realtimeSinceStartupAsDouble;
+      lastRotationRealtime = startedRealtime;
+      StartSegment();
+      InputSystem.onAfterUpdate += OnAfterInputUpdate;
+    }
+
+    private void StartSegment()
+    {
+      trace = new InputEventTrace(BufferBytes) { recordFrameMarkers = true };
+      trace.onFilterEvent = (input, device) =>
+      {
+        if (device == null && input.type != InputEventTrace.FrameMarkerEvent) return false;
+        if (trace.totalEventSizeInBytes + input.sizeInBytes + 64 >= BufferBytes)
+        {
+          overflow = true;
+          return false;
+        }
+        return true;
+      };
+      trace.Enable();
+    }
+
+    private void OnAfterInputUpdate()
+    {
+      if (stopped) return;
+      if (frameSamples.Count < 4096)
+      {
+        frameSamples.Add(
+          "{\"inputUpdate\":\"" + InputState.currentUpdateType +
+          "\",\"frame\":" + Time.frameCount +
+          ",\"realtime\":" + Time.realtimeSinceStartupAsDouble.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+          ",\"fixedTime\":" + Time.fixedTimeAsDouble.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+          ",\"monotonicTicks\":" + Stopwatch.GetTimestamp() + "}"
+        );
+      }
+      else
+      {
+        overflow = true;
+      }
+    }
+
+    private void Update()
+    {
+      if (stopped) return;
+      var elapsed = Time.realtimeSinceStartupAsDouble - startedRealtime;
+      if (overflow) { StopAndFinalize("input_overflow"); return; }
+      if (elapsed >= MaxSeconds) { StopAndFinalize("time_limit"); return; }
+      if (Time.realtimeSinceStartupAsDouble - lastRotationRealtime >= SegmentSeconds || (trace != null && trace.totalEventSizeInBytes >= BufferBytes / 2))
+      {
+        FlushSegment(restart: true);
+      }
+    }
+
+    private void FlushSegment(bool restart)
+    {
+      if (trace == null) return;
+      trace.Disable();
+      byte[] inputBytes;
+      using (var ms = new MemoryStream())
+      {
+        trace.WriteTo(ms);
+        inputBytes = ms.ToArray();
+      }
+      trace.Dispose();
+      trace = null;
+
+      var framesJson = "[" + string.Join(",", frameSamples) + "]";
+      frameSamples.Clear();
+      totalBytes += inputBytes.Length + framesJson.Length;
+      if (totalBytes > MaxBytes)
+      {
+        StopAndFinalize("byte_limit");
+        return;
+      }
+
+      if (inputBytes.Length >= 32)
+      {
+        AppManaWebGLPublishInputSegment(recordingId, sequence++, Convert.ToBase64String(inputBytes), framesJson);
+      }
+      lastRotationRealtime = Time.realtimeSinceStartupAsDouble;
+      if (restart && !stopped) StartSegment();
+    }
+
+    public void StopAndFinalize(string stopReason)
+    {
+      if (stopped) return;
+      stopped = true;
+      InputSystem.onAfterUpdate -= OnAfterInputUpdate;
+      FlushSegment(restart: false);
+      var duration = Math.Max(0.0, Time.realtimeSinceStartupAsDouble - startedRealtime);
+      var meta = "{\"schemaVersion\":1,\"recordingId\":\"" + recordingId +
+        "\",\"unityVersion\":\"" + Application.unityVersion +
+        "\",\"inputSystemVersion\":\"" + InputSystem.version +
+        "\",\"durationSeconds\":" + duration.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+        ",\"stopReason\":\"" + stopReason + "\"}";
+      AppManaWebGLFinalizeInputRecording(recordingId, meta);
+    }
+
+    private void OnApplicationQuit() => StopAndFinalize("session_closed");
+    private void OnDestroy() => StopAndFinalize("session_closed");
+  }
+}
+#endif
