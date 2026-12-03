@@ -31,9 +31,13 @@ namespace AppManaPublic.Recording
     [DllImport("__Internal")]
     private static extern void AppManaWebGLFinalizeInputRecording(string recordingId, string metadataJson);
 
+    [DllImport("__Internal")]
+    private static extern void AppManaWebGLRegisterLifecycleHooks(string gameObjectName);
+
     private string recordingId;
     private InputEventTrace trace;
     private readonly List<string> frameSamples = new List<string>(512);
+    private int lastSampledFrame = -1;
     private double startedRealtime;
     private double lastRotationRealtime;
     private int sequence;
@@ -62,8 +66,17 @@ namespace AppManaPublic.Recording
       recordingId = Guid.NewGuid().ToString("N");
       startedRealtime = Time.realtimeSinceStartupAsDouble;
       lastRotationRealtime = startedRealtime;
+      lastSampledFrame = -1;
       StartSegment();
       InputSystem.onAfterUpdate += OnAfterInputUpdate;
+      try
+      {
+        AppManaWebGLRegisterLifecycleHooks(gameObject.name);
+      }
+      catch
+      {
+        // Older host shells without lifecycle bridge continue to flush on segment boundaries.
+      }
     }
 
     private void StartSegment()
@@ -85,11 +98,14 @@ namespace AppManaPublic.Recording
     private void OnAfterInputUpdate()
     {
       if (stopped) return;
+      var frame = Time.frameCount;
+      if (frame == lastSampledFrame) return;
+      lastSampledFrame = frame;
       if (frameSamples.Count < 4096)
       {
         frameSamples.Add(
           "{\"inputUpdate\":\"" + InputState.currentUpdateType +
-          "\",\"frame\":" + Time.frameCount +
+          "\",\"frame\":" + frame +
           ",\"realtime\":" + Time.realtimeSinceStartupAsDouble.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
           ",\"fixedTime\":" + Time.fixedTimeAsDouble.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
           ",\"monotonicTicks\":" + Stopwatch.GetTimestamp() + "}"
@@ -143,6 +159,17 @@ namespace AppManaPublic.Recording
       if (restart && !stopped) StartSegment();
     }
 
+    public void OnBrowserPageFlush(string reason)
+    {
+      if (stopped) return;
+      if (string.Equals(reason, "visibility_hidden", StringComparison.Ordinal))
+      {
+        FlushSegment(restart: true);
+        return;
+      }
+      StopAndFinalize(string.IsNullOrEmpty(reason) ? "session_closed" : reason);
+    }
+
     public void StopAndFinalize(string stopReason)
     {
       if (stopped) return;
@@ -151,11 +178,17 @@ namespace AppManaPublic.Recording
       FlushSegment(restart: false);
       var duration = Math.Max(0.0, Time.realtimeSinceStartupAsDouble - startedRealtime);
       var meta = "{\"schemaVersion\":1,\"recordingId\":\"" + recordingId +
-        "\",\"unityVersion\":\"" + Application.unityVersion +
-        "\",\"inputSystemVersion\":\"" + InputSystem.version +
+        "\",\"unityVersion\":\"" + EscapeJson(Application.unityVersion) +
+        "\",\"inputSystemVersion\":\"" + EscapeJson(InputSystem.version.ToString()) +
         "\",\"durationSeconds\":" + duration.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
-        ",\"stopReason\":\"" + stopReason + "\"}";
+        ",\"stopReason\":\"" + EscapeJson(stopReason ?? "session_closed") + "\"}";
       AppManaWebGLFinalizeInputRecording(recordingId, meta);
+    }
+
+    private static string EscapeJson(string value)
+    {
+      if (string.IsNullOrEmpty(value)) return "";
+      return value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "");
     }
 
     private void OnApplicationQuit() => StopAndFinalize("session_closed");

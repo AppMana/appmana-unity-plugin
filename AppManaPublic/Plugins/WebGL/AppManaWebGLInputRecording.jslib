@@ -21,5 +21,31 @@ mergeInto(LibraryManager.library, {
       UTF8ToString(recordingIdPtr),
       UTF8ToString(metadataJsonPtr)
     );
+  },
+  AppManaWebGLRegisterLifecycleHooks: function (gameObjectNamePtr) {
+    if (typeof window === "undefined" || window.__appmanaWebGLInputLifecycleBound) {
+      return;
+    }
+    var targetName = UTF8ToString(gameObjectNamePtr);
+    window.__appmanaWebGLInputLifecycleBound = true;
+    var notifyFlush = function (reason) {
+      try {
+        if (typeof SendMessage === "function") {
+          SendMessage(targetName, "OnBrowserPageFlush", reason);
+        } else if (typeof Module !== "undefined" && typeof Module.SendMessage === "function") {
+          Module.SendMessage(targetName, "OnBrowserPageFlush", reason);
+        }
+      } catch (e) {}
+    };
+    window.addEventListener("pagehide", function () {
+      notifyFlush("session_closed");
+    });
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "hidden") {
+          notifyFlush("visibility_hidden");
+        }
+      });
+    }
   }
 });
