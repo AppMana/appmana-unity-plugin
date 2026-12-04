@@ -79,6 +79,24 @@ namespace AppManaPublic.Recording
       }
     }
 
+    [DllImport("__Internal")]
+    private static extern double AppManaInputClockNow();
+
+    [DllImport("__Internal")]
+    private static extern void AppManaInputClockSync(string id, int index, double rawSeconds, double before, string reason);
+
+    private double nextClockSync;
+
+    private void SyncClock(string reason)
+    {
+      var before = AppManaInputClockNow();
+      // A header constructed with raw time zero reads back the negative runtime offset.
+      var rawZero = new InputEvent(default, 0, 0, 0);
+      var rawSeconds = InputState.currentTime - rawZero.time;
+      AppManaInputClockSync(recordingId, sequence, rawSeconds, before, reason);
+      nextClockSync = Time.realtimeSinceStartupAsDouble + 5;
+    }
+
     private void StartSegment()
     {
       trace = new InputEventTrace(BufferBytes) { recordFrameMarkers = true };
@@ -93,6 +111,7 @@ namespace AppManaPublic.Recording
         return true;
       };
       trace.Enable();
+      SyncClock("segment_start");
     }
 
     private void OnAfterInputUpdate()
@@ -119,6 +138,7 @@ namespace AppManaPublic.Recording
 
     private void Update()
     {
+      if (trace != null && Time.realtimeSinceStartupAsDouble >= nextClockSync) SyncClock("periodic");
       if (stopped) return;
       var elapsed = Time.realtimeSinceStartupAsDouble - startedRealtime;
       if (overflow) { StopAndFinalize("input_overflow"); return; }
@@ -161,6 +181,11 @@ namespace AppManaPublic.Recording
 
     public void OnBrowserPageFlush(string reason)
     {
+      if (reason == "visibility_visible")
+      {
+        if (trace != null) SyncClock("resume");
+        return;
+      }
       if (stopped) return;
       if (string.Equals(reason, "visibility_hidden", StringComparison.Ordinal))
       {

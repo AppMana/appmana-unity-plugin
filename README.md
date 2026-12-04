@@ -148,3 +148,28 @@ Use the following `iframe` snippet. You will have to modify its width and height
  - Use a **Constant Physical Size** setting for your Canvas Scaler.
  - Use the `AppMana.Compatibility.Screen` class instead of `UnityEngine.Screen`.
  - `PlayerPrefs` are not supported. Use `AppMana.Compatibility.PlayerPrefs` or the `RemotePlayableConfiguration.playerPrefs` property.
+
+## Gameplay tracing in WebGL
+
+From the Unity main thread, pass a short event name and a serializable struct with public scalar fields.
+
+```csharp
+[System.Serializable]
+struct ShotEvent { public int strokes; }
+
+bool recorded = AppManaPublic.GameplayTrace.TryAddSpanEvent(
+    "golf.shot", new ShotEvent { strokes = 2 });
+```
+
+The active AppMana WebGL host places accepted events on a `browser.gameplay` child of
+`browser.play`. Input recording is optional. The call returns false when tracing is
+unavailable or the host's event budget is full. Use up to 16 string, number or
+boolean fields. Names start with a letter and may contain letters, digits, dots,
+underscores and hyphens. Event names allow 64 characters, keys 48, and string values 96.
+
+When input recording is enabled, find `input.clock_sync` events with the matching
+`recording_id` and zero-based `segment`. For a nearby input event, add
+`(input header time − raw_seconds)` seconds to the sync event's trace timestamp.
+Use anchors from the same continuous interval. `bracket_ms` measures the sampling
+window. `observed_clock_step_ms`, when present, is the smallest positive browser
+clock step observed during a short sample. A zero bracket can occur on a coarse clock.

@@ -1,4 +1,31 @@
 mergeInto(LibraryManager.library, {
+  AppManaGameplayEvent: function(namePtr, fieldsPtr) {
+    var observed = performance.now();
+    var emit = window.__appmanaGameplayEvent;
+    if (!emit) return 0;
+    try { return emit(UTF8ToString(namePtr), JSON.parse(UTF8ToString(fieldsPtr)), observed) ? 1 : 0; }
+    catch (error) { return 0; }
+  },
+  AppManaInputClockNow: function() { return performance.now(); },
+  AppManaInputClockSync: function(id, segment, rawSeconds, before, reason) {
+    var after = performance.now();
+    var emit = window.__appmanaGameplayEvent;
+    if (!emit) return;
+    // Sample outside the bracket. Coarsened clocks can stay flat for the entire sample.
+    var previous = after, step = Infinity;
+    for (var i = 0; i < 128; i++) {
+      var tick = performance.now();
+      if (tick > previous) step = Math.min(step, tick - previous);
+      previous = tick;
+    }
+    var fields = {
+      recording_id: UTF8ToString(id), segment: segment, raw_seconds: rawSeconds,
+      bracket_ms: after - before, reason: UTF8ToString(reason)
+    };
+    if (isFinite(step)) fields.observed_clock_step_ms = step;
+    emit("input.clock_sync", fields, (before + after) / 2);
+  },
+
   AppManaWebGLInputRecordingEnabled: function () {
     return (typeof window !== "undefined" && window.__appmanaWebGLInputRecording && window.__appmanaWebGLInputRecording.enabled) ? 1 : 0;
   },
@@ -44,6 +71,8 @@ mergeInto(LibraryManager.library, {
       document.addEventListener("visibilitychange", function () {
         if (document.visibilityState === "hidden") {
           notifyFlush("visibility_hidden");
+        } else {
+          notifyFlush("visibility_visible");
         }
       });
     }
